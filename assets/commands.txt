@@ -1,0 +1,8 @@
+python .\img2h.py .\ikony\ntp_off.jpg -s 93x168
+
+python .\img2h.py .\ikony\ntp_on.jpg -s 87x160
+
+python .\img2h.py .\ikony\wifi_on.jpg -s 85x85
+
+
+...and so on...

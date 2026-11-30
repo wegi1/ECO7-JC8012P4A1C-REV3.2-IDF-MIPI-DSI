@@ -8,6 +8,7 @@
 #include "esp_lcd_touch.h"
 #include "esp_lcd_gsl3680.h"
 #include "gsl3680_touch.h"
+#include "driver/gpio.h"
 
 #define CONFIG_LCD_HRES 800
 #define CONFIG_LCD_VRES 1280
@@ -51,7 +52,9 @@ void gsl3680_touch::begin()
     };
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &g_touch_i2c_bus));
     esp_lcd_panel_io_i2c_config_t tp_io_config = ESP_LCD_TOUCH_IO_I2C_GSL3680_CONFIG();
-    tp_io_config.scl_speed_hz = 400000;
+    //    tp_io_config.scl_speed_hz = 400000;
+    tp_io_config.scl_speed_hz = 100000;
+
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(g_touch_i2c_bus, &tp_io_config, &tp_io_handle));
     //=======================
 
@@ -72,7 +75,36 @@ void gsl3680_touch::begin()
     };
 
     ESP_LOGI(TAG, "Initialize touch controller gsl3680");
-    ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_gsl3680(tp_io_handle, &tp_cfg, &tp));
+
+    // 1. Twardy reset przed startem
+    if (_rst >= 0)
+    {
+        gpio_set_direction((gpio_num_t)_rst, GPIO_MODE_OUTPUT);
+        gpio_set_level((gpio_num_t)_rst, 0);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        gpio_set_level((gpio_num_t)_rst, 1);
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
+
+    esp_err_t ret = esp_lcd_touch_new_i2c_gsl3680(tp_io_handle, &tp_cfg, &tp);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGW("TOUCH", "Pierwsza proba nieudana - ponawiam reset GSL3680...");
+        if (_rst >= 0)
+        {
+            gpio_set_level((gpio_num_t)_rst, 0);
+            vTaskDelay(pdMS_TO_TICKS(150));
+            gpio_set_level((gpio_num_t)_rst, 1);
+            vTaskDelay(pdMS_TO_TICKS(150));
+        }
+        ret = esp_lcd_touch_new_i2c_gsl3680(tp_io_handle, &tp_cfg, &tp);
+    }
+
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE("TOUCH", "Dotyk GSL3680 nie odpowiedzial (blad 0x%x) - uruchamiam zegar bez dotyku!", ret);
+        tp = NULL;
+    }
 }
 
 extern SemaphoreHandle_t i2c_mutex;
@@ -107,6 +139,9 @@ bool gsl3680_touch::getTouch(uint16_t *x, uint16_t *y)
 
 void gsl3680_touch::set_rotation(uint8_t r)
 {
+    if (tp == NULL)
+        return;
+
     switch (r)
     {
     case 0:
