@@ -6,6 +6,7 @@
 extern i2c_master_bus_handle_t get_shared_i2c_bus(void);
 static const char *TAG = "RX8025T";
 static i2c_master_dev_handle_t rtc_dev_handle = NULL;
+static bool s_battery_low = false;
 
 static uint8_t bcd2dec(uint8_t val)
 {
@@ -29,10 +30,24 @@ esp_err_t rx8025t_init(void)
     esp_err_t err = i2c_master_bus_add_device(bus, &dev_cfg, &rtc_dev_handle);
     if (err != ESP_OK)
         return err;
+    ///////////////////////////////////////////
+    uint8_t reg_addr = 0x0E;
+    uint8_t status_val = 0;
+    esp_err_t read_err = i2c_master_transmit_receive(rtc_dev_handle, &reg_addr, 1, &status_val, 1, 1000);
+    ESP_LOGW(TAG, ">>> DIAGNOSTYKA BATERII: err=%d, rejestr 0x0E = 0x%02X <<<", read_err, status_val);
+    if (read_err == ESP_OK && (status_val & 0x03) != 0)
+    {
+        s_battery_low = true;
+        // Czyścimy flagę w układzie, ale s_battery_low w RAM zostaje TRUE aż do kolejnego poprawnego startu!
+        uint8_t clear_flag[2] = {0x0E, 0x00};
+        i2c_master_transmit(rtc_dev_handle, clear_flag, 2, 1000);
+    }
+    /////////////////////////////////////////////
     uint8_t ctrl1[2] = {RX8025T_REG_CTRL1, 0x20};
     err = i2c_master_transmit(rtc_dev_handle, ctrl1, 2, 1000);
     if (err != ESP_OK)
         return err;
+
     uint8_t ctrl2[2] = {RX8025T_REG_CTRL2, 0x00};
     ESP_LOGI(TAG, "RX8025T init OK");
     return i2c_master_transmit(rtc_dev_handle, ctrl2, 2, 1000);
@@ -68,5 +83,12 @@ esp_err_t rx8025t_set_time(const rx8025t_time_t *time)
     buf[5] = dec2bcd(time->day);
     buf[6] = dec2bcd(time->month);
     buf[7] = dec2bcd(time->year % 100);
+    // --- ZAMIEŃ OSTATNIĄ LINIĘ FUNKCJI rx8025t_set_time NA TO: ---
     return i2c_master_transmit(rtc_dev_handle, buf, 8, 1000);
 }
+//=========================================================
+bool rx8025t_is_battery_low(void)
+{
+    return s_battery_low;
+}
+//================================================

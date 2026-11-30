@@ -30,6 +30,13 @@
 #include "wifi_ntp.hpp" // Potrzebne do synchronizacji NTP
 #include "wifi_portal.hpp"
 #include "vectordotsball.hpp"
+
+#include "bat_full.h"
+#include "bat_low.h"
+#include "wifi_off_85x85.h"
+#include "wifi_on_85x85.h"
+#include "ntp_off_93x168.h"
+#include "ntp_on_87x160.h"
 //=====================================================================================================
 
 //=====================================================================================================
@@ -40,6 +47,7 @@
 #define BACKLIGHT_LEDC_CHANNEL LEDC_CHANNEL_0
 #define BACKLIGHT_LEDC_DUTY_RES LEDC_TIMER_10_BIT // Rozdzielczość 10-bitowa (0 - 1023)
 #define BACKLIGHT_LEDC_FREQUENCY 5000             // Częstotliwość 5 kHz
+
 //=====================================================================================================
 // Deklaracje obiektow i buforow zdefiniowanych w main.cpp
 extern jd9365_lcd lcd;
@@ -89,8 +97,12 @@ volatile bool global_is_touched = false;
 volatile bool demo_exit_requested = false;
 
 volatile bool ntp_read = false;
+volatile bool wifi_access = false;
 volatile float g_outdoor_temp = -999.0f;
 volatile bool temp_read = false;
+volatile bool bat_low = false;
+volatile bool try_ntp = false;
+volatile bool try_temp = false;
 
 // Ustawienia pokazu slajdów (domyślne)
 bool g_slide_enabled = true;
@@ -146,6 +158,8 @@ void vTaskDisableColon(void *pvParameters)
         // 4. Gasimy dwukropek na przygotowanym buforze tła i przełączamy klatkę
         draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 605, 104, 50, 50, 0x0000);
         draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 605, 300, 50, 50, 0x0000);
+        draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 888, 680, 20, 20, 0);
+        draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 890, 630, 20, 20, 0);
         flush_screen_vsync();
 
         xSemaphoreGive(fb_mutex);
@@ -406,6 +420,7 @@ void vTaskWeather(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(500));
     }
     vTaskDelay(pdMS_TO_TICKS(1000)); // 1s oddechu po zamknieciu Wi-Fi przez NTP
+    try_temp = true;
 
     while (1)
     {
@@ -415,11 +430,13 @@ void vTaskWeather(void *pvParameters)
             if (fetch_weather_temperature(&temp_val))
             {
                 g_outdoor_temp = temp_val;
+                wifi_access = true;
                 old_seconds = 111; // Wymuszenie odswiezenia ekranu
                 printf("[WEATHER] Zaktualizowano temperature: %.1f C\n", g_outdoor_temp);
             }
             else
             {
+                wifi_access = false; // pomaluj ikonke wifi na czerwono
                 printf("[WEATHER] Nie udalo sie pobrac temperatury (zachowuje poprzednia).\n");
             }
         }
@@ -427,9 +444,10 @@ void vTaskWeather(void *pvParameters)
         {
             printf("[WEATHER] Radio zajete przez NTP lub SoftAP - pomijam cykl.\n");
         }
-
+        try_temp = false;
         // Odswiezanie co 10 minut
         vTaskDelay(pdMS_TO_TICKS(10 * 60 * 1000));
+        try_temp = true;
     }
 }
 //=====================================================================================================
@@ -591,20 +609,34 @@ void print_RTC(void)
     draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, txt_sek, 80, 500, 100.0f, 0xFFFF);
     draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, tekst, 20, 670, 100.0f, 0xFFFF);
 
+    if (ntp_read == true)
+    {
+        Draw_Bitmap_RGB565_90(back_buffer, 120, 930, ntp_on_87x160_map, NTP_ON_87X160_W, NTP_ON_87X160_H);
+    }
+    else
+    {
+        Draw_Bitmap_RGB565_90(back_buffer, 114, 922, ntp_off_93x168_map, NTP_OFF_93X168_W, NTP_OFF_93X168_H);
+    }
+    if (try_ntp == true)
+    {
+        draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 890, 630, 20, 20, 0x07e0);
+    }
     int week_day = calc_dow((dane_czasu.tm_year + 1900), (dane_czasu.tm_mon + 1), dane_czasu.tm_mday);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, getDayofweek(week_day), 300, 455, 200.0f, 0xFFFF);
-
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, getDayofweek(week_day), 290, 455, 200.0f, 0xFFFF);
     // 3. Od razu na nim zapalamy kwadraciki dwukropka
     draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 605, 104, 50, 50, 0xFFFF);
     draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 605, 300, 50, 50, 0xFFFF);
 
-    if (ntp_read == true)
+    if (!temp_read)
+        wifi_access = false;
+
+    if (wifi_access == true)
     {
-        draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 1180, 555, 50, 50, 0x07E0);
+        Draw_Bitmap_RGB565_90(back_buffer, 155, 1160, wifi_on_85x85_map, WIFI_ON_85X85_H, WIFI_ON_85X85_H);
     }
     else
     {
-        draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 1180, 555, 50, 50, 0xF100);
+        Draw_Bitmap_RGB565_90(back_buffer, 155, 1160, wifi_off_85x85_map, WIFI_OFF_85X85_H, WIFI_OFF_85X85_H);
     }
     //****************************************************************************************** */
     char txt_temp[16];
@@ -619,7 +651,7 @@ void print_RTC(void)
     {
         float t_show = (g_outdoor_temp > -0.05f && g_outdoor_temp < 0.0f) ? 0.0f : g_outdoor_temp;
         snprintf(txt_temp, sizeof(txt_temp), "%.1f", t_show);
-        if (t_show <= 0.0f)
+        if (t_show <= 1.0f)
         {
             frame_color = 0x07FF;
             text_color = 0x07FF;
@@ -637,6 +669,20 @@ void print_RTC(void)
     draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, ".", text_x + num_w + 16, 663, 63.0f, text_color);
     draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "C", text_x + num_w + 37, 672, 105.0f, text_color);
     draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 880, 672, 395, 120, 4, frame_color);
+    if (try_temp == true)
+    {
+        draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 888, 680, 20, 20, 0x07e0);
+    }
+
+    bat_low = rx8025t_is_battery_low();
+    if (bat_low == true)
+    {
+        Draw_Bitmap_RGB565_90(back_buffer, 245, 1125, bat_low_map, BAT_LOW_W, BAT_LOW_H);
+    }
+    else
+    {
+        Draw_Bitmap_RGB565_90(back_buffer, 255, 1130, bat_full_map, BAT_FULL_W, BAT_FULL_H);
+    }
     //****************************************************************************************** */
     flush_screen_vsync();
     xSemaphoreGive(fb_mutex);
@@ -1623,10 +1669,18 @@ void vTaskFourHourIncrementer(void *pvParameters)
     // Licznik wybudzeń (6 wywołań * 4 godziny = 24 godziny)
     static int licznik_4h = 0;
     static bool ostatnia_sync_udana = false;
+    try_ntp = true;
 
     // Po restarcie urządzenia wykonujemy pierwszą natychmiastową próbę synchronizacji
     start_ntp_sync_task_async();
-
+    vTaskDelay(pdMS_TO_TICKS(200));
+    while (is_ntp_sync_running())
+    {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    if (ntp_read == true)
+        wifi_access = true;
+    try_ntp = false;
     while (1)
     {
         // Zadanie śpi przez dokładnie 4 godziny
@@ -1645,6 +1699,8 @@ void vTaskFourHourIncrementer(void *pvParameters)
 
             if (!is_ntp_sync_running())
             {
+                try_ntp = true;
+
                 start_ntp_sync_task_async();
                 while (is_ntp_sync_running())
                 {
@@ -1658,13 +1714,17 @@ void vTaskFourHourIncrementer(void *pvParameters)
 
                 if (ntp_read == true)
                 {
+                    try_ntp = false;
                     ostatnia_sync_udana = true;
+                    wifi_access = true;
                     licznik_4h = 0; // Sukces! Resetujemy licznik dobowy
                     printf("[HARMONOGRAM] Cykliczna synchronizacja udana. Następna próba za 24h.\n");
                 }
                 else
                 {
+                    try_ntp = false;
                     ostatnia_sync_udana = false;
+                    wifi_access = false;
                     printf("[HARMONOGRAM] Cykliczna synchronizacja nieudana! Ponowienie nastąpi za 4 godziny.\n");
                 }
             }
@@ -1763,6 +1823,7 @@ void set_ntp_menu(void)
                     {
                         g_outdoor_temp = nowa_temp;
                         char buf[64];
+                        wifi_access = true;
                         snprintf(buf, sizeof(buf), "SUKCES GET TEMP ! %.1f", g_outdoor_temp);
                         draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 0, 440, 1280, 158, 0);
                         draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, &buf[0], 220, 480, 70.0f, 0x07E0);
@@ -1774,6 +1835,7 @@ void set_ntp_menu(void)
                 }
                 else
                 {
+                    wifi_access = false;
                     draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 0, 440, 1280, 158, 0);
                     draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 200, 457, 850, 120, 0xF100);
                     draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "NIEPOWODZENIE--TEMP !", 300, 480, 70.0f, 0xFFFF);
@@ -1806,6 +1868,7 @@ void set_ntp_menu(void)
                     }
                     if (ntp_read == true)
                     {
+                        wifi_access = true;
                         time_t now = 0;
                         struct tm timeinfo = {};
                         time(&now);
@@ -1830,6 +1893,7 @@ void set_ntp_menu(void)
                     }
                     else
                     {
+                        wifi_access = false;
                         draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 0, 440, 1280, 158, 0);
                         draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 200, 457, 850, 120, 0xF100);
                         draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "NIEPOWODZENIE--NTP !", 300, 480, 70.0f, 0xFFFF);
@@ -2411,7 +2475,30 @@ void show_all_photos_manual(void)
 //=====================================================================================================
 //=====================================================================================================
 //=====================================================================================================
+void Draw_Bitmap_RGB565_90(uint16_t *framebuffer, uint16_t x, uint16_t y, const uint16_t *bitmap, uint16_t w, uint16_t h)
+{
+    uint16_t *my_buf = framebuffer;
+    uint16_t color;
+    my_buf = my_buf + (x) + (y * 800);
 
+    for (uint16_t row = 0; row < h; row++)
+    {
+        for (uint16_t col = 0; col < w; col++)
+        {
+            color = bitmap[col];
+            if (color != 0)
+            {
+                my_buf[col] = bitmap[col];
+            }
+            // else
+            // {
+            //     my_buf[col] = 0x1f;
+            // }
+        }
+        bitmap = bitmap + w;
+        my_buf = my_buf + 800;
+    }
+}
 //=====================================================================================================
 //=====================================================================================================
 //=====================================================================================================
