@@ -37,6 +37,11 @@
 #include "wifi_on_85x85.h"
 #include "ntp_off_93x168.h"
 #include "ntp_on_87x160.h"
+
+#include "esp_wifi.h"
+#include "esp_netif.h"
+#include "lwip/ip4_addr.h"
+#include "web_manager.h"
 //=====================================================================================================
 
 //=====================================================================================================
@@ -261,7 +266,7 @@ void vTaskTouch(void *pvParameters)
             }
 
             // 4. HIT-BOX: BŁYSKAWICZNE ZEROWANIE SEKUND (Dodatkowy przycisk na ekranie głównym)
-            if (touchX >= 190 && touchX <= 300 && touchY >= 20 && touchY <= 240)
+            if (touchX >= 190 && touchX <= 300 && touchY >= 0 && touchY <= 220)
             {
                 printf("[TOUCH] -> Wyzwalanie zerowania sekund z ekranu głównego!\n");
 
@@ -311,7 +316,7 @@ void vTaskTouch(void *pvParameters)
                 old_seconds = 111;
             }
             // --- NTP --- HIT-BOX: WEJŚCIE DO MENU RĘCZNEJ SYNCHRONIZACJI NTP (Pasek stanu na dole) ---
-            if (touchX >= 150 && touchX <= 260 && touchY >= 400 && touchY <= 1279)
+            if (touchX >= 150 && touchX <= 260 && touchY >= 230 && touchY <= 1279)
             {
                 printf("[TOUCH] -> Kliknięcie w pasek stanu! Uruchamiam Menu NTP...\n");
                 if (hTaskMenuEngine != NULL)
@@ -563,6 +568,7 @@ void init_RTC_subsystem(void)
     }
     set_brightness(start_br);
     vTaskResume(hTaskDisableColon);
+    web_manager_confirm_valid();
 }
 //=====================================================================================================
 //=====================================================================================================
@@ -606,7 +612,7 @@ void print_RTC(void)
     // 2. Rysowanie bazy zegara (czcionki wektorowe bezpośrednio na nim)
     draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, txt_godz, 0, 0, 370.0f, 0xFFFF);
     draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, txt_min, 680, 0, 370.0f, 0xFFFF);
-    draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, txt_sek, 80, 500, 100.0f, 0xFFFF);
+    draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, txt_sek, 20, 500, 100.0f, 0xFFFF);
     draw_clock_perfect_monospace_90(back_buffer, LCD_H_RES, LCD_V_RES, digital_7_ttf, tekst, 20, 670, 100.0f, 0xFFFF);
 
     if (ntp_read == true)
@@ -622,7 +628,7 @@ void print_RTC(void)
         draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 890, 630, 20, 20, 0x07e0);
     }
     int week_day = calc_dow((dane_czasu.tm_year + 1900), (dane_czasu.tm_mon + 1), dane_czasu.tm_mday);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, getDayofweek(week_day), 290, 455, 200.0f, 0xFFFF);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, getDayofweek(week_day), 230, 455, 190.0f, 0xFFFF);
     // 3. Od razu na nim zapalamy kwadraciki dwukropka
     draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 605, 104, 50, 50, 0xFFFF);
     draw_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 605, 300, 50, 50, 0xFFFF);
@@ -1931,34 +1937,29 @@ void set_ntp_menu(void)
 //=====================================================================================================
 void refresh_menu_self(void)
 {
-
     xSemaphoreTake(fb_mutex, portMAX_DELAY);
     memset(back_buffer, 0x00, 800 * 1280 * 2);
-
-    // Rysowanie ramki i napisu PAINT na środku ekranu X-320 Y+20
-    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 70, 315, 500, 130, 4, 0xFFE0);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "PAINT", 205, 325, 100.0f, 0xFFE0);
-
-    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 710, 315, 500, 130, 4, 0xFFE0);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "SLIDE", 845, 325, 100.0f, 0xFFE0);
-
-    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 70, 140, 500, 120, 4, 0x07E0);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "NTP", 250, 145, 100.0f, 0x07E0);
-
-    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 710, 140, 500, 120, 4, 0xF100);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DEMO", 870, 145, 100.0f, 0xF100);
-
-    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 710, 500, 500, 120, 4, 0xFFFF);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DONE", 830, 480, 150.0f, 0xFFFF);
-
-    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 70, 500, 500, 120, 4, 0x07FF);
-    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "WiFi", 190, 490, 140.0f, 0x07FF);
-
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 70, 20, 500, 120, 4, 0x07E0);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "NTP", 250, 25, 100.0f, 0x07E0);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 710, 20, 500, 120, 4, 0xF100);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DEMO", 870, 25, 100.0f, 0xF100);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 70, 185, 500, 125, 4, 0xFFE0);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "PAINT", 205, 195, 100.0f, 0xFFE0);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 710, 185, 500, 125, 4, 0xFFE0);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "SLIDE", 845, 195, 100.0f, 0xFFE0);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 70, 355, 500, 120, 4, 0x07FF);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "WiFi", 220, 365, 100.0f, 0x07FF);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 710, 355, 500, 120, 4, 0x07FF);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "OTA!", 860, 365, 100.0f, 0x07FF);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 390, 525, 500, 120, 4, 0xFFFF);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DONE", 510, 520, 130.0f, 0xFFFF);
     flush_screen_vsync();
     memcpy(back_buffer, (void *)fbs[active_fb_idx], LCD_H_RES * LCD_V_RES * 2);
     xSemaphoreGive(fb_mutex);
     wait_for_release();
 }
+
+//=====================================================================================================
 void set_ntp_and_demo_menu(void)
 {
     bool exit_menu = false;
@@ -1976,7 +1977,7 @@ void set_ntp_and_demo_menu(void)
         if (global_is_touched)
         {
             // Obsluga przycisku NTP (lewa gorna cwiartka)
-            if (tx >= 540 && tx <= 660 && ty >= 70 && ty <= 570)
+            if (tx >= 660 && tx <= 780 && ty >= 70 && ty <= 570)
             {
                 set_ntp_menu();
                 vTaskResume(hTaskHardwareTouchDriver);
@@ -1985,7 +1986,7 @@ void set_ntp_and_demo_menu(void)
             }
 
             // Obsluga przycisku DEMO (prawa gorna cwiartka)
-            if (tx >= 540 && tx <= 660 && ty >= 680 && ty <= 1279)
+            if (tx >= 660 && tx <= 780 && ty >= 680 && ty <= 1279)
             {
                 printf("[MENU NTP] -> Uruchamiam Vector Dots Demo...\n");
                 run_vector_dots_demo_loop();
@@ -1993,21 +1994,21 @@ void set_ntp_and_demo_menu(void)
                 wait_for_release();
             }
             // Obsluga przycisku DONE (wyjscie na dolnym pasku)
-            if (tx >= 180 && tx <= 300 && ty >= 710 && ty <= 1210)
+            if (tx >= 155 && tx <= 275 && ty >= 390 && ty <= 890)
             {
                 printf("[MENU NTP] -> Kliknieto DONE. Powrot.\n");
                 exit_menu = true;
             }
 
             // 5. SLIDE
-            if (tx >= 355 && tx <= 485 && ty >= 710 && ty <= 1210)
+            if (tx >= 490 && tx <= 615 && ty >= 710 && ty <= 1210)
             {
                 printf("[MENU NTP/DEMO] -> Wybrano SLIDE\n");
                 set_slide_menu();
                 refresh_menu_self();
             }
             // 5. PAINT --- HIT-BOX dla przycisku PAINT (X=440..840, Y=330..450 -> Touch Y=440..840, X=350..470)
-            if (tx >= 355 && tx <= 485 && ty >= 70 && ty <= 570)
+            if (tx >= 490 && tx <= 615 && ty >= 70 && ty <= 570)
             {
                 printf("[MENU NTP/DEMO] -> Wybrano PAINT\n");
                 run_paint_menu();
@@ -2017,8 +2018,17 @@ void set_ntp_and_demo_menu(void)
                 global_is_touched = false;
             }
 
+            // OTA MENU!
+            if (tx >= 325 && tx <= 445 && ty >= 710 && ty <= 1210)
+            {
+                printf("[MENU NTP] -> Kliknieto OTA!\n");
+                set_ota_menu();
+                refresh_menu_self();
+                vTaskResume(hTaskHardwareTouchDriver);
+            }
+
             // Obsluga przycisku WiFi (wyjscie na dolnym pasku)
-            if (tx >= 180 && tx <= 300 && ty >= 70 && ty <= 570)
+            if (tx >= 325 && tx <= 445 && ty >= 70 && ty <= 570)
             {
                 start_wifi_portal();
 
@@ -2502,5 +2512,68 @@ void Draw_Bitmap_RGB565_90(uint16_t *framebuffer, uint16_t x, uint16_t y, const 
 //=====================================================================================================
 //=====================================================================================================
 //=====================================================================================================
-
+void set_ota_menu(void)
+{
+    char ip_buf[32] = {0}, url_buf[64] = {0};
+    bool ota_running = false;
+    xSemaphoreTake(fb_mutex, portMAX_DELAY);
+    memset(back_buffer, 0x00, 800 * 1280 * 2);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 140, 145, 1000, 135, 4, 0x07E0);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "ROUTER (STA)", 415, 165, 90.0f, 0x07E0);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 140, 320, 1000, 135, 4, 0x07FF);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "AP: 192.168.4.4", 365, 340, 90.0f, 0x07FF);
+    draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 390, 600, 500, 120, 4, 0xFFFF);
+    draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DONE", 510, 580, 150.0f, 0xFFFF);
+    flush_screen_vsync();
+    xSemaphoreGive(fb_mutex);
+    wait_for_release();
+    global_is_touched = false;
+    vTaskResume(hTaskHardwareTouchDriver);
+    while (1)
+    {
+        uint16_t tx = global_touchX, ty = global_touchY;
+        if (global_is_touched)
+        {
+            if (tx >= 80 && tx <= 200 && ty >= 390 && ty <= 890)
+                break;
+            if (!ota_running && tx >= 520 && tx <= 655 && ty >= 140 && ty <= 1140)
+            {
+                xSemaphoreTake(fb_mutex, portMAX_DELAY);
+                memset(back_buffer, 0x00, 800 * 1280 * 2);
+                draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "LACZENIE Z ROUTEREM...", 225, 240, 75.0f, 0xFFE0);
+                flush_screen_vsync();
+                xSemaphoreGive(fb_mutex);
+                bool ok = start_ota_sta_mode(ip_buf, sizeof(ip_buf));
+                snprintf(url_buf, sizeof(url_buf), ok ? "http://%s/" : "BLAD POLACZENIA WIFI!", ip_buf);
+                xSemaphoreTake(fb_mutex, portMAX_DELAY);
+                memset(back_buffer, 0x00, 800 * 1280 * 2);
+                draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, url_buf, 150, 240, 80.0f, ok ? 0x07E0 : 0xF800);
+                draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 390, 600, 500, 120, 4, 0xFFFF);
+                draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DONE", 510, 580, 150.0f, 0xFFFF);
+                flush_screen_vsync();
+                xSemaphoreGive(fb_mutex);
+                ota_running = ok;
+                wait_for_release();
+            }
+            if (!ota_running && tx >= 345 && tx <= 480 && ty >= 140 && ty <= 1140)
+            {
+                bool ok = start_ota_ap_mode();
+                xSemaphoreTake(fb_mutex, portMAX_DELAY);
+                memset(back_buffer, 0x00, 800 * 1280 * 2);
+                draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "AP: ESP32-OTA-UPDATE", 100, 150, 75.0f, 0x07FF);
+                draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "URL: http://192.168.4.4", 100, 270, 75.0f, 0x07E0);
+                draw_hollow_rectangle_90(back_buffer, LCD_H_RES, LCD_V_RES, 390, 600, 500, 120, 4, 0xFFFF);
+                draw_text_90(back_buffer, LCD_H_RES, LCD_V_RES, "DONE", 510, 580, 150.0f, 0xFFFF);
+                flush_screen_vsync();
+                xSemaphoreGive(fb_mutex);
+                ota_running = ok;
+                wait_for_release();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+    if (ota_running)
+        stop_ota_mode();
+    wait_for_release();
+}
 //=====================================================================================================
