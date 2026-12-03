@@ -79,3 +79,4 @@ Desktop.ini
 # Wyjątek dla firmware koprocesora ESP32-C6 w partycji SPIFFS (FOTOS)
 !FOTOS/c6_fw.bin
 !docs/*.bin
+!OTA_DATA/*.bin
