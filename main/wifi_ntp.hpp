@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdbool.h>
 #include <inttypes.h>
 
@@ -30,3 +31,13 @@ extern volatile uint8_t g_tz_loc_idx;      // 0=BYDGOSZCZ, 1=LONDYN, 2=PAKISTAN
 void apply_timezone_by_idx(uint8_t idx);
 void load_location_prefs_from_NVS(void);
 void save_location_prefs_to_NVS(uint8_t weather_idx, uint8_t tz_idx);
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+    bool c6_get_fw_version_info(char *ver_str_out, size_t max_len, bool *is_v3_or_newer);
+    bool c6_flash_from_embedded_zip(const char *zip_entry_name, void (*progress_cb)(int percent, const char *status_text));
+#ifdef __cplusplus
+}
+#endif
