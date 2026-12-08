@@ -42,6 +42,7 @@
 #include "esp_netif.h"
 #include "lwip/ip4_addr.h"
 #include "web_manager.h"
+#include "i2c_gatekeeper.h"
 //=====================================================================================================
 
 //=====================================================================================================
@@ -65,7 +66,6 @@ extern uint8_t *jpg_scratch_buf;
 
 uint16_t *back_buffer = NULL;
 extern SemaphoreHandle_t vsync_sem;
-extern SemaphoreHandle_t i2c_mutex;
 extern volatile uint8_t active_fb_idx;
 
 // Wskaźnik (uchwyt) do zadania gaszenia dwukropka
@@ -90,7 +90,6 @@ volatile bool is_editing_time = false;
 volatile uint8_t BRIGHTNESS = 50; // Zakres 0 - 100
 volatile uint8_t BRIGHTNESS_NIGHT = 20;
 
-volatile uint32_t g_my_4h_counter = 0;
 volatile bool g_trigger_auto_photo = false;
 volatile int PHOTO_NR = 0;    // Zmienna globalna do przechowywania numeru aktualnego zdjęcia (1 lub 2)
 static int old_seconds = 111; // Zmienna do filtrowania zbocza sekundy (Edge Detection)
@@ -183,7 +182,7 @@ void vTaskHardwareTouchDriver(void *pvParameters)
         uint16_t ty = 0;
 
         // Bezpośrednie próbkowanie kontrolera dotyku na szynie I2C
-        bool touched = touch.getTouch(&tx, &ty);
+        bool touched = gk_get_touch(&tx, &ty);
         if (touched)
         {
             global_touchX = tx;
@@ -218,7 +217,7 @@ void vTaskTouch(void *pvParameters)
             vTaskDelay(pdMS_TO_TICKS(50)); // Śpij i oddaj procesor innym zadaniom
             continue;                      // Przeskocz resztę pętli, nie sprawdzaj ekranu głównego
         }
-        bool touched = touch.getTouch(&touchX, &touchY);
+        bool touched = gk_get_touch(&touchX, &touchY);
 
         if (touched)
         {
@@ -332,16 +331,6 @@ void vTaskTouch(void *pvParameters)
             vTaskDelay(pdMS_TO_TICKS(250));
         }
 
-        // synchronixacja RTC z RX8025T co 4 godziny (g_my_4h_counter jest inkrementowany w vTaskFourHourIncrementer)
-        if (g_my_4h_counter != 0)
-        {
-            sync_internal_rtc_with_rx8025t();
-
-            old_seconds = 111;
-            g_my_4h_counter = 0;
-            printf("[RESYNC] -> Zsynchronizowano RTC z RX8025T...\n");
-        }
-
         if (g_trigger_auto_photo == true)
         {
             if (!g_slide_enabled)
@@ -372,18 +361,18 @@ void vTaskTouch(void *pvParameters)
 
             for (int i = 0; i < 480; i++)
             {
-                if (touch.getTouch(&tx, &ty))
+                if (gk_get_touch(&tx, &ty))
                 {
                     aborted = true;
                     break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(25));
             }
-            while (touch.getTouch(&tx, &ty))
+            while (gk_get_touch(&tx, &ty))
                 vTaskDelay(pdMS_TO_TICKS(20));
             for (int t = target_br; t >= 0; t--)
             {
-                if (!aborted && touch.getTouch(&tx, &ty))
+                if (!aborted && gk_get_touch(&tx, &ty))
                     aborted = true;
                 set_brightness(uint8_t(t));
                 vTaskDelay(pdMS_TO_TICKS(aborted ? 5 : 40));
@@ -395,10 +384,10 @@ void vTaskTouch(void *pvParameters)
             old_seconds = 111;
 
             g_trigger_auto_photo = false;
-            while (touch.getTouch(&tx, &ty))
+            while (gk_get_touch(&tx, &ty))
                 vTaskDelay(pdMS_TO_TICKS(20));
             vTaskDelay(pdMS_TO_TICKS(150));
-            touch.getTouch(&tx, &ty);
+            gk_get_touch(&tx, &ty);
             is_editing_time = false;
             for (int t = 0; t <= target_br; t++)
             {
@@ -482,6 +471,7 @@ void init_RTC_subsystem(void)
     }
 
     fb_mutex = xSemaphoreCreateMutex();
+    i2c_gatekeeper_init();
 
     // TESTOWE WYŚWIETLENIE PIERWSZEGO ZDJĘCIA (Zaraz po starcie na chwilę pokaże FOTO1.jpg!)
     // Wygaszamy ekran na start, zanim pokażemy zdjęcie
@@ -495,7 +485,7 @@ void init_RTC_subsystem(void)
         for (int t = 0; t <= 100; t++)
         {
             set_brightness(uint8_t(t));
-            if (touch.getTouch(&tx, &ty))
+            if (gk_get_touch(&tx, &ty))
             {
                 aborted = true;
                 break;
@@ -504,18 +494,18 @@ void init_RTC_subsystem(void)
         }
         for (int i = 0; !aborted && i < 200; i++)
         {
-            if (touch.getTouch(&tx, &ty))
+            if (gk_get_touch(&tx, &ty))
             {
                 aborted = true;
                 break;
             }
             vTaskDelay(pdMS_TO_TICKS(25));
         }
-        while (touch.getTouch(&tx, &ty))
+        while (gk_get_touch(&tx, &ty))
             vTaskDelay(pdMS_TO_TICKS(20));
         for (int t = 100; t >= 0; t--)
         {
-            if (!aborted && touch.getTouch(&tx, &ty))
+            if (!aborted && gk_get_touch(&tx, &ty))
                 aborted = true;
             set_brightness(uint8_t(t));
             vTaskDelay(pdMS_TO_TICKS(aborted ? 5 : 40));
@@ -749,27 +739,45 @@ void draw_hollow_rectangle_90(uint16_t *buffer, uint16_t buf_w, uint16_t buf_h,
     // 4. Prawa krawędź ramki
     draw_rectangle_90(buffer, buf_w, buf_h, x + w - thickness, y, thickness, h, color);
 }
+//=====================================================================================================
+static void backup_epoch_to_chip(time_t ep)
+{
+    struct tm u = {};
+    gmtime_r(&ep, &u);
 
-//=====================================================================================================
-//=====================================================================================================
+    rx8025t_time_t w = {};
+    w.second = u.tm_sec;
+    w.minute = u.tm_min;
+    w.hour = u.tm_hour;
+    w.day = u.tm_mday;
+    w.month = u.tm_mon + 1;
+    w.year = u.tm_year + 1900;
+    w.weekday = u.tm_wday;
+
+    (void)gk_rtc_set_time(&w);
+}
+
+static void commit_local_tm(struct tm *loc)
+{
+    loc->tm_isdst = -1;
+    time_t ep = mktime(loc);
+    struct timeval tv = {.tv_sec = ep, .tv_usec = 0};
+    settimeofday(&tv, nullptr);
+    backup_epoch_to_chip(ep);
+}
 //=====================================================================================================
 void set_minutes_menu(void)
 {
-    rx8025t_time_t t;
-    if (rx8025t_get_time(&t) != ESP_OK)
-    {
-        is_editing_time = false;
-        return;
-    }
-    uint8_t new_min = edit_number_menu("SET MINUTS", 280, t.minute, 0, 59, false);
-    if (rx8025t_get_time(&t) == ESP_OK)
-    {
-        t.minute = new_min;
-        if (rx8025t_set_time(&t) == ESP_OK)
-        {
-            sync_internal_rtc_with_rx8025t();
-        }
-    }
+    time_t now = time(nullptr);
+    struct tm loc = {};
+    localtime_r(&now, &loc);
+
+    uint8_t new_min = edit_number_menu("SET MINUTS", 280, loc.tm_min, 0, 59, false);
+
+    now = time(nullptr);
+    localtime_r(&now, &loc);
+    loc.tm_min = new_min;
+    commit_local_tm(&loc);
 }
 //=====================================================================================================
 //=====================================================================================================
@@ -792,7 +800,7 @@ void wait_for_release(void)
     {
         // Poziom 1: Driver w tle śpi, więc główny wątek może bezpiecznie odpytać I2C
         uint16_t dummyX = 0, dummyY = 0;
-        while (touch.getTouch(&dummyX, &dummyY) == true)
+        while (gk_get_touch(&dummyX, &dummyY) == true)
         {
             vTaskDelay(pdMS_TO_TICKS(15));
         }
@@ -942,138 +950,92 @@ void draw_common_menu_base(void)
 //=====================================================================================================
 void set_hours_menu(void)
 {
-    rx8025t_time_t t;
-    if (rx8025t_get_time(&t) != ESP_OK)
-    {
-        is_editing_time = false;
-        return;
-    }
-    uint8_t new_h = edit_number_menu("SET HOURS", 300, t.hour, 0, 23, false);
-    if (rx8025t_get_time(&t) == ESP_OK)
-    {
-        t.hour = new_h;
-        if (rx8025t_set_time(&t) == ESP_OK)
-        {
-            sync_internal_rtc_with_rx8025t();
-        }
-    }
+    time_t now = time(nullptr);
+    struct tm loc = {};
+    localtime_r(&now, &loc);
+
+    uint8_t new_h = edit_number_menu("SET HOURS", 300, loc.tm_hour, 0, 23, false);
+
+    now = time(nullptr);
+    localtime_r(&now, &loc);
+    loc.tm_hour = new_h;
+    commit_local_tm(&loc);
 }
-//=====================================================================================================
-//=====================================================================================================
 //=====================================================================================================
 void reset_seconds_to_zero(void)
 {
-    rx8025t_time_t final_time;
+    time_t now = time(nullptr);
+    struct tm loc = {};
+    localtime_r(&now, &loc);
 
-    // 1. Pobieramy AKTUALNY pełny stan rejestrów z chipu RX8025T
-    if (rx8025t_get_time(&final_time) == ESP_OK)
-    {
-        // 2. Zerujemy sekundy w strukturze
-        final_time.second = 59;
+    loc.tm_sec = 59;
+    commit_local_tm(&loc);
 
-        // 3. Zapisujemy zaktualizowaną strukturę z zerem z powrotem do układu RX8025T
-        if (rx8025t_set_time(&final_time) == ESP_OK)
-        {
-            printf("[RTC] Sekundy wyzerowane w układzie zewnętrznym RX8025T.\n");
-
-            // 4. Synchronizujemy wbudowane, wewnętrzne RTC ESP32P4 z nowymi danymi z kostki
-            sync_internal_rtc_with_rx8025t();
-            printf("[RTC] Wewnętrzne RTC ESP32P4 zsynchronizowane z nową bazą czasu.\n");
-        }
-        else
-        {
-            printf("[ERROR] Nie udało się zapisać wyzerowanych sekund do RX8025T!\n");
-        }
-    }
-    else
-    {
-        printf("[ERROR] Brak komunikacji z RX8025T przy próbie zerowania sekund!\n");
-    }
+    printf("[RTC] Sekundy wyzerowane w układzie zewnętrznym RX8025T.\n");
+    printf("[RTC] Wewnętrzne RTC ESP32P4 zsynchronizowane z nową bazą czasu.\n");
 }
-//=====================================================================================================
-//=====================================================================================================
 //=====================================================================================================
 void set_day_menu(void)
 {
     wait_for_release();
-    rx8025t_time_t t;
-    if (rx8025t_get_time(&t) != ESP_OK)
-    {
-        is_editing_time = false;
-        return;
-    }
-    uint8_t max_d = get_max_days_in_month((t.year < 2000) ? t.year + 2000 : t.year, t.month);
-    uint8_t new_d = edit_number_menu("SET DAY", 280, t.day, 1, max_d, false);
-    if (rx8025t_get_time(&t) == ESP_OK)
-    {
-        t.day = new_d;
-        if (rx8025t_set_time(&t) == ESP_OK)
-        {
-            sync_internal_rtc_with_rx8025t();
-        }
-    }
+
+    time_t now = time(nullptr);
+    struct tm loc = {};
+    localtime_r(&now, &loc);
+
+    uint8_t max_d = get_max_days_in_month(loc.tm_year + 1900, loc.tm_mon + 1);
+    uint8_t new_d = edit_number_menu("SET DAY", 280, loc.tm_mday, 1, max_d, false);
+
+    now = time(nullptr);
+    localtime_r(&now, &loc);
+    loc.tm_mday = new_d;
+    commit_local_tm(&loc);
 }
-//=====================================================================================================
-//=====================================================================================================
 //=====================================================================================================
 void set_year_menu(void)
 {
-    rx8025t_time_t t;
-    if (rx8025t_get_time(&t) != ESP_OK)
-    {
-        is_editing_time = false;
-        return;
-    }
-    int start_y = (t.year < 2000) ? t.year + 2000 : t.year;
+    time_t now = time(nullptr);
+    struct tm loc = {};
+    localtime_r(&now, &loc);
+
+    int start_y = loc.tm_year + 1900;
     int new_y = edit_number_menu("SET YEAR", 280, start_y, 2026, 2099, true);
-    if (rx8025t_get_time(&t) == ESP_OK)
+
+    now = time(nullptr);
+    localtime_r(&now, &loc);
+    loc.tm_year = new_y - 1900;
+
+    uint8_t max_d = get_max_days_in_month(new_y, loc.tm_mon + 1);
+    if (loc.tm_mday > max_d)
     {
-        t.year = new_y;
-        uint8_t max_d = get_max_days_in_month(t.year, t.month);
-        if (t.day > max_d)
-        {
-            t.day = max_d;
-        }
-        if (rx8025t_set_time(&t) == ESP_OK)
-        {
-            sync_internal_rtc_with_rx8025t();
-        }
+        loc.tm_mday = max_d;
     }
+
+    commit_local_tm(&loc);
 }
-//=====================================================================================================
-//=====================================================================================================
 //=====================================================================================================
 void set_month_menu(void)
 {
     wait_for_release();
-    rx8025t_time_t t;
-    if (rx8025t_get_time(&t) != ESP_OK)
+
+    time_t now = time(nullptr);
+    struct tm loc = {};
+    localtime_r(&now, &loc);
+
+    uint8_t new_m = edit_number_menu("SET MONTH", 280, loc.tm_mon + 1, 1, 12, false);
+
+    now = time(nullptr);
+    localtime_r(&now, &loc);
+    loc.tm_mon = new_m - 1;
+
+    uint8_t max_d = get_max_days_in_month(loc.tm_year + 1900, new_m);
+    if (loc.tm_mday > max_d)
     {
-        is_editing_time = false;
-        return;
+        loc.tm_mday = max_d;
     }
-    uint8_t new_m = edit_number_menu("SET MONTH", 280, t.month, 1, 12, false);
-    if (rx8025t_get_time(&t) == ESP_OK)
-    {
-        t.month = new_m;
-        uint8_t max_d = get_max_days_in_month((t.year < 2000) ? t.year + 2000 : t.year, t.month);
-        if (t.day > max_d)
-        {
-            t.day = max_d;
-        }
-        if (rx8025t_set_time(&t) == ESP_OK)
-        {
-            sync_internal_rtc_with_rx8025t();
-        }
-    }
+
+    commit_local_tm(&loc);
 }
-
-//=====================================================================================================
-//=====================================================================================================
-//=====================================================================================================
-
-//=====================================================================================================
-//=====================================================================================================
 //=====================================================================================================
 // Uniwersalna funkcja do ustawiania jasności (0 - 100%)
 void set_backlight_brightness(uint8_t percentage)
@@ -1145,7 +1107,7 @@ void set_light_menu(void)
 
     while (1)
     {
-        if (!touch.getTouch(&touchX, &touchY))
+        if (!gk_get_touch(&touchX, &touchY))
         {
             touchX = 0;
             touchY = 0;
@@ -1693,6 +1655,9 @@ void vTaskFourHourIncrementer(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(4 * 60 * 60 * 1000));
 
         licznik_4h++;
+        sync_internal_rtc_with_rx8025t();
+        old_seconds = 111;
+        printf("[RESYNC] -> Zsynchronizowano RTC z RX8025T...\n");
 
         // Flaga sprawdzająca, czy to czas na dobową synchronizację
         bool czas_na_dobowa_sync = (licznik_4h >= 6);
@@ -2141,7 +2106,7 @@ void run_paint_menu(void)
 
     while (!exit_paint)
     {
-        if (touch.getTouch(&tx, &ty))
+        if (gk_get_touch(&tx, &ty))
         {
             int px = (int)ty;
             int py = 800 - (int)tx;

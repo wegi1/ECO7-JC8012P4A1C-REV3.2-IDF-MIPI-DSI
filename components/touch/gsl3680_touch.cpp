@@ -107,19 +107,12 @@ void gsl3680_touch::begin()
     }
 }
 
-extern SemaphoreHandle_t i2c_mutex;
-
 bool gsl3680_touch::getTouch(uint16_t *x, uint16_t *y)
 {
     if (tp == NULL)
         return false;
 
-    esp_err_t err = ESP_ERR_TIMEOUT;
-    if (i2c_mutex != NULL && xSemaphoreTake(i2c_mutex, pdMS_TO_TICKS(50)) == pdTRUE)
-    {
-        err = esp_lcd_touch_read_data(tp);
-        xSemaphoreGive(i2c_mutex);
-    }
+    esp_err_t err = esp_lcd_touch_read_data(tp);
 
     if (err != ESP_OK)
     {

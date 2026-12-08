@@ -28,12 +28,13 @@
 #include "esp_lcd_mipi_dsi.h"
 #include "RTC.hpp"
 #include "wifi_ntp.hpp" // Potrzebne do synchronizacji NTP
-#include "vectordotsball.hpp"
+#include "i2c_gatekeeper.h"
 //============================================================================================================
 //============================================================================================================
 //============================================================================================================
 extern uint16_t *back_buffer;
-SemaphoreHandle_t i2c_mutex = NULL;
+QueueHandle_t g_i2c_queue = NULL;
+
 // Wymuszenie dla kompilatora C++, aby traktował plik producenta jako kod C++ / C kompatybilny
 extern "C"
 {
@@ -83,45 +84,37 @@ static bool IRAM_ATTR on_frame_complete_cb(esp_lcd_panel_handle_t panel, esp_lcd
     }
     return high_task_awoken;
 }
-
 //============================================================================================================
-//============================================================================================================
-//============================================================================================================
-
-//============================================================================================================
-//============================================================================================================
+static time_t epoch_from_utc(const struct tm *u)
+{
+    int64_t y = (int64_t)u->tm_year + 1900 - (u->tm_mon < 2);
+    int64_t er = (y >= 0 ? y : y - 399) / 400;
+    int64_t ye = y - er * 400;
+    int64_t dy = (153 * (u->tm_mon + (u->tm_mon > 1 ? -2 : 10)) + 2) / 5 + u->tm_mday - 1;
+    int64_t d = er * 146097 + ye * 365 + ye / 4 - ye / 100 + dy - 719468;
+    return (time_t)(d * 86400LL + u->tm_hour * 3600LL + u->tm_min * 60LL + u->tm_sec);
+}
 //============================================================================================================
 void sync_internal_rtc_with_rx8025t(void)
 {
-    rx8025t_time_t rtc_hardware_time;
-
-    // 1. Pobieramy aktualny czas z fizycznej kostki RX8025T
-    if (rx8025t_get_time(&rtc_hardware_time) == ESP_OK)
-    {
-        // 2. Przepisujemy na strukturę systemową 'struct tm'
-        struct tm sys_time;
-        sys_time.tm_sec = rtc_hardware_time.second;
-        sys_time.tm_min = rtc_hardware_time.minute;
-        sys_time.tm_hour = rtc_hardware_time.hour;
-        sys_time.tm_mday = rtc_hardware_time.day;
-        sys_time.tm_mon = rtc_hardware_time.month - 1;    // W systemie C miesiące są od 0 do 11
-        sys_time.tm_year = rtc_hardware_time.year - 1900; // System C liczy lata od roku 1900
-        sys_time.tm_wday = rtc_hardware_time.weekday;
-        sys_time.tm_isdst = -1; // Brak informacji o czasie letnim
-
-        // 3. Konwersja na znacznik czasu UNIX (liczba sekund od 1970 r.)
-        time_t t = mktime(&sys_time);
-
-        // 4. Ustawiamy wewnętrzny czas systemowy w ESP32-P4
-        struct timeval now = {.tv_sec = t, .tv_usec = 0};
-        settimeofday(&now, NULL);
-
-        ESP_LOGI("SYSTEM_RTC", "Synchronizacja udana! Wewnetrzny zegar ESP32-P4 zostal ustawiony.");
-    }
-    else
+    rx8025t_time_t raw{};
+    if (gk_rtc_get_time(&raw) != ESP_OK)
     {
         ESP_LOGE("SYSTEM_RTC", "BLAD SYNCHRONIZACJI! Zewnetrzny RX8025T nie odpowiedzial.");
+        return;
     }
+
+    struct tm u = {};
+    u.tm_sec = raw.second;
+    u.tm_min = raw.minute;
+    u.tm_hour = raw.hour;
+    u.tm_mday = raw.day;
+    u.tm_mon = raw.month - 1;
+    u.tm_year = raw.year - 1900;
+
+    struct timeval tv = {.tv_sec = epoch_from_utc(&u), .tv_usec = 0};
+    settimeofday(&tv, NULL);
+    ESP_LOGI("SYSTEM_RTC", "Synchronizacja udana! Wewnetrzny zegar ESP32-P4 zostal ustawiony.");
 }
 //============================================================================================================
 //============================================================================================================
@@ -133,7 +126,6 @@ void sync_internal_rtc_with_rx8025t(void)
 
 extern "C" void app_main(void)
 {
-    i2c_mutex = xSemaphoreCreateMutex();
 
     init_NVS_system(); // Inicjalizacja flasha pod NVS
     BRIGHTNESS = load_brightness_from_NVS(&BRIGHTNESS_NIGHT);

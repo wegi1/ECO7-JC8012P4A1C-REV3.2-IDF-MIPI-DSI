@@ -28,5 +28,11 @@
     "IDF_TARGET": "esp32p4"
   },
   "idf.flashType": "UART",
-  "idf.flashBaudRate": "2000000"
+  "idf.flashBaudRate": "2000000",
+  "clangd.path": "C:\\Espressif\\tools\\esp-clangd\\esp-21.1.3_20260408\\esp-clangd\\bin\\clangd.exe",
+  "clangd.arguments": [
+    "--background-index",
+    "--query-driver=**",
+    "--compile-commands-dir=d:\\MY_ESP32_TRY\\P4\\ECO7-JC8012P4A1C-REV3.2-IDF-MIPI-DSI\\build"
+  ]
 }

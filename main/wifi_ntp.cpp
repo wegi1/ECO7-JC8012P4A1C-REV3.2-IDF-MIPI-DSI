@@ -20,6 +20,7 @@
 
 #include "nvs_flash.h"
 #include "nvs.h"
+#include "i2c_gatekeeper.h"
 
 extern "C"
 {
@@ -30,7 +31,6 @@ extern "C"
 extern void sync_internal_rtc_with_rx8025t(void);
 extern volatile bool ntp_read;
 extern volatile bool temp_read;
-extern SemaphoreHandle_t i2c_mutex;
 
 static const char *TAG = "WIFI_NTP";
 
@@ -275,7 +275,7 @@ void vTaskNtpSyncWorker(void *pvParameters)
                 time_t now = 0;
                 struct tm timeinfo = {};
                 time(&now);
-                localtime_r(&now, &timeinfo);
+                gmtime_r(&now, &timeinfo);
                 // Zapisujemy pobrany czas do fizycznego zegara RX8025T
                 rx8025t_time_t rtc_time;
                 rtc_time.second = timeinfo.tm_sec;
@@ -286,16 +286,7 @@ void vTaskNtpSyncWorker(void *pvParameters)
                 rtc_time.year = timeinfo.tm_year + 1900;
                 rtc_time.weekday = timeinfo.tm_wday;
 
-                esp_err_t set_res = ESP_ERR_TIMEOUT;
-                if (i2c_mutex != NULL && xSemaphoreTake(i2c_mutex, pdMS_TO_TICKS(1000)) == pdTRUE)
-                {
-                    set_res = rx8025t_set_time(&rtc_time);
-                    xSemaphoreGive(i2c_mutex);
-                }
-                else
-                {
-                    ESP_LOGE(TAG, "Timeout oczekiwania na i2c_mutex przed zapisem do RX8025T!");
-                }
+                esp_err_t set_res = gk_rtc_set_time(&rtc_time);
 
                 if (set_res == ESP_OK)
 
@@ -309,7 +300,7 @@ void vTaskNtpSyncWorker(void *pvParameters)
                 else
                 {
                     // ESP_LOGE(TAG, "Blad zapisu czasu NTP do RX8025T!");
-                    ESP_LOGE(TAG, "Blad zapisu czasu NTP do RX8025T! set_res=%s (mutex=%p)", esp_err_to_name(set_res), i2c_mutex);
+                    ESP_LOGE(TAG, "Blad zapisu czasu NTP do RX8025T! set_res=%s", esp_err_to_name(set_res));
                 }
             }
             else
