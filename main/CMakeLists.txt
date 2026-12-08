@@ -31,5 +31,9 @@ idf_component_register(
         esp_driver_ledc
         app_update
 )
+add_custom_target(force_app_desc_rebuild ALL
+    COMMAND ${CMAKE_COMMAND} -E touch "${IDF_PATH}/components/esp_app_format/esp_app_desc.c"
+)
+add_dependencies(__idf_esp_app_format force_app_desc_rebuild)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers -Wno-type-limits -Wno-fpermissive)
 spiffs_create_partition_image(storage "${CMAKE_CURRENT_LIST_DIR}/../FOTOS" FLASH_IN_PROJECT)
